@@ -76,11 +76,7 @@ kernelsu-objs += supercall/supercall.o
 
 kernelsu-objs += feature/adb_root.o
 
-ifeq ($(KSU_SELINUX_POLICY),y)
 kernelsu-objs += feature/selinux_hide.o
-else
-kernelsu-objs += feature/selinux_hide_stubs.o
-endif
 kernelsu-objs += feature/shell_su_adb_only.o
 kernelsu-objs += feature/avc_spoof.o
 kernelsu-objs += feature/mount_view_filter.o

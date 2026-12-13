@@ -38,12 +38,33 @@
 #include "policy/feature.h"
 #include "util.h"
 
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 7, 0)
+/*
+ * Legacy kernels (4.19 and older) have no struct selinux_policy and no
+ * policy copy machinery. The helpers below therefore work on the live policy
+ * through the exported LSM conversion APIs.
+ */
+struct selinux_policy;
+
+#define KSU_LEGACY_SELINUX 1
+#else
+#define KSU_LEGACY_SELINUX 0
+#endif
+
 #if !defined(CONFIG_KSU_SUSFS) || defined(KSU_SUSFS_HAS_NATIVE_SELINUX_HOOKS)
 #define KSU_SELINUX_HIDE_RUNTIME 1
 #include "hook/lsm_hook.h"
 #endif
 
 #define KSU_SELINUX_HIDE_AVAILABLE (IS_ENABLED(KSU_SELINUX_HIDE_RUNTIME) || IS_ENABLED(KSU_SUSFS_HAS_SELINUX_HOOKS))
+
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 7, 0)
+#define KSU_SELINUX_STATUS_LOCK (&selinux_state.status_lock)
+#define KSU_SELINUX_STATUS_PAGE (selinux_state.status_page)
+#else
+#define KSU_SELINUX_STATUS_LOCK (&selinux_state.ss->status_lock)
+#define KSU_SELINUX_STATUS_PAGE (selinux_state.ss->status_page)
+#endif
 
 static DEFINE_MUTEX(selinux_hide_mutex);
 bool ksu_selinux_hide_enabled __read_mostly = false;
@@ -129,6 +150,10 @@ ssize_t my_write_context(struct file *file, char *buf, size_t size)
         return orig_context_write(file, buf, size);
     }
 #endif
+#if defined(KSU_SELINUX_HIDE_RUNTIME) && LINUX_VERSION_CODE < KERNEL_VERSION(5, 7, 0)
+    /* No policy copy exists before 5.7: leave context validation to the kernel. */
+    return orig_context_write(file, buf, size);
+#endif
     char *canon = NULL;
     u32 sid, len;
     ssize_t length;
@@ -167,6 +192,10 @@ ssize_t my_write_access(struct file *file, char *buf, size_t size)
     if (!READ_ONCE(ksu_selinux_hide_running) || current_uid().val < 10000) {
         return orig_access_write(file, buf, size);
     }
+#endif
+#if defined(KSU_SELINUX_HIDE_RUNTIME) && LINUX_VERSION_CODE < KERNEL_VERSION(5, 7, 0)
+    /* Access decisions cannot be recomputed without a policy copy. */
+    return orig_access_write(file, buf, size);
 #endif
     char *scon = NULL, *tcon = NULL;
     u32 ssid, tsid, sconlen, tconlen;
@@ -274,6 +303,7 @@ KSU_SETPROCATTR_LINKAGE int __nocfi my_setprocattr(const char *name, void *value
             size--;
         }
         error = security_context_to_sid_live(value, size, &sid);
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 7, 0)
         if (error == -EAGAIN) {
             backup_error = security_context_to_sid_with_policy(backup_sepolicy, value, size, &backup_sid, SECSID_NULL,
                                                                GFP_KERNEL, &sid, &error);
@@ -282,6 +312,10 @@ KSU_SETPROCATTR_LINKAGE int __nocfi my_setprocattr(const char *name, void *value
         } else if (error) {
             return error;
         }
+#else
+        if (error)
+            return error;
+#endif
     }
 
     new = prepare_creds();
@@ -376,11 +410,13 @@ static int __nocfi my_inode_setxattr(struct dentry *dentry, const char *name, co
 
     // Keep context parsing after native relabelfrom check
     rc = security_context_to_sid_live(value, size, &newsid);
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 7, 0)
     if (rc == -EAGAIN) {
         backup_rc = security_context_to_sid_with_policy(backup_sepolicy, value, size, &backup_sid, SECSID_NULL,
                                                         GFP_KERNEL, &newsid, &rc);
         rc = backup_rc ?: rc;
     }
+#endif
 
     if (rc == -EINVAL) {
         struct audit_buffer *ab;
@@ -454,15 +490,15 @@ static struct page *fake_status = NULL;
 static void initialize_fake_status(void)
 #endif
 {
-    mutex_lock(&selinux_state.status_lock);
+    mutex_lock(KSU_SELINUX_STATUS_LOCK);
     if (fake_status)
         goto out;
-    if (!selinux_state.status_page) {
+    if (!KSU_SELINUX_STATUS_PAGE) {
         pr_warn("initialize_fake_status: status_page not exist\n");
         goto out;
     }
 
-    struct selinux_kernel_status *status = page_address(selinux_state.status_page);
+    struct selinux_kernel_status *status = page_address(KSU_SELINUX_STATUS_PAGE);
     if (!status->enforcing && !ksu_late_loaded) {
         pr_warn("initialize_fake_status: skip not enforcing\n");
         goto out;
@@ -498,7 +534,7 @@ static void initialize_fake_status(void)
             new_status->policyload, new_status->enforcing);
 
 out:
-    mutex_unlock(&selinux_state.status_lock);
+    mutex_unlock(KSU_SELINUX_STATUS_LOCK);
 }
 
 typedef int (*sel_open_handle_status_fn)(struct inode *inode, struct file *filp);
@@ -534,10 +570,14 @@ static bool selinux_hide_hooks_installed(void)
 static int ksu_selinux_hide_enable()
 {
     pr_info("selinux_hide: init selinux hide\n");
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 7, 0)
     if (!backup_sepolicy) {
         pr_err("no backup sepolicy available, please save feature and reboot to retry!\n");
         return -EAGAIN;
     }
+#else
+    pr_info("selinux_hide: legacy kernel: status/xattr hiding only\n");
+#endif
 #ifndef KSU_SELINUX_HIDE_RUNTIME
     if (!IS_ENABLED(KSU_SUSFS_HAS_TYPE_REGISTRATION))
         ksu_selinux_hide_keep_backup = true;
@@ -781,15 +821,19 @@ void __exit ksu_selinux_hide_exit()
     mutex_unlock(&selinux_hide_mutex);
     if (KSU_SELINUX_HIDE_AVAILABLE)
         ksu_unregister_feature_handler(KSU_FEATURE_SELINUX_HIDE);
-    mutex_lock(&selinux_state.status_lock);
+    mutex_lock(KSU_SELINUX_STATUS_LOCK);
     if (fake_status)
         __free_page(fake_status);
     fake_status = NULL;
-    mutex_unlock(&selinux_state.status_lock);
+    mutex_unlock(KSU_SELINUX_STATUS_LOCK);
 }
 
 void ksu_selinux_hide_drop_backup_if_unused()
 {
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 7, 0)
+    /* No backup policy is kept on legacy kernels. */
+    return;
+#else
     mutex_lock(&selinux_hide_mutex);
     if (!ksu_selinux_hide_keep_backup && backup_sepolicy) {
         pr_info("selinux_hide is not enabled - drop backup_sepolicy\n");
@@ -799,11 +843,13 @@ void ksu_selinux_hide_drop_backup_if_unused()
         backup_sepolicy = NULL;
     }
     mutex_unlock(&selinux_hide_mutex);
+#endif
 }
 
 /*
  * Caveat:  Mutates scontext.
  */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 7, 0)
 static int string_to_context_struct(struct policydb *pol, struct policydb *orig_pol, struct sidtab *sidtabp,
                                     struct sidtab *orig_sidtabp, char *scontext, const char *source, u32 source_len,
                                     struct context *ctx, struct context *orig_ctx, u32 policy_generation, u32 def_sid,
@@ -1592,3 +1638,56 @@ allow:
     avd->allowed = 0xffffffff;
     goto out;
 }
+
+#else /* < 5.7: no policy objects, use the live policy through the LSM API */
+
+static int security_context_to_sid_with_policy(struct selinux_policy *policy, const char *scontext, u32 scontext_len,
+                                               u32 *sid, u32 def_sid, gfp_t gfp_flags, u32 *orig_sid_p, int *orig_rc_p)
+{
+    int rc;
+
+    (void)policy;
+    (void)gfp_flags;
+
+    rc = security_secctx_to_secid(scontext, scontext_len, sid);
+    if (orig_sid_p)
+        *orig_sid_p = rc ? def_sid : *sid;
+    if (orig_rc_p)
+        *orig_rc_p = rc;
+    return rc;
+}
+
+static int security_sid_to_context_with_policy(struct selinux_policy *policy, u32 sid, char **scontext,
+                                               u32 *scontext_len)
+{
+    char *tmp = NULL;
+    char *copy;
+    u32 len = 0;
+    int rc;
+
+    (void)policy;
+
+    rc = security_secid_to_secctx(sid, &tmp, &len);
+    if (rc)
+        return rc;
+
+    copy = kmalloc(len, GFP_KERNEL);
+    if (!copy) {
+        security_release_secctx(tmp, len);
+        return -ENOMEM;
+    }
+
+    memcpy(copy, tmp, len);
+    security_release_secctx(tmp, len);
+
+    *scontext = copy;
+    *scontext_len = len;
+    return 0;
+}
+
+static int security_context_to_sid_live(const char *scontext, u32 scontext_len, u32 *sid)
+{
+    return security_secctx_to_secid(scontext, scontext_len, sid);
+}
+
+#endif /* < 5.7 */
