@@ -96,6 +96,7 @@ __attribute__((naked)) int __init kernelsu_init_early(void)
 #endif
 
 
+int ksu_dbg_disabled __read_mostly = 0;
 int ksu_dbg_hooks __read_mostly = 1;
 int ksu_dbg_hide __read_mostly = 1;
 int ksu_dbg_rules __read_mostly = 1;
@@ -107,11 +108,13 @@ static int __init ksu_dbg_set(char *str, int *flag)
     return 1;
 }
 
+static int __init ksu_dbg_disabled_setup(char *str) { return ksu_dbg_set(str, &ksu_dbg_disabled); }
 static int __init ksu_dbg_hooks_setup(char *str) { return ksu_dbg_set(str, &ksu_dbg_hooks); }
 static int __init ksu_dbg_hide_setup(char *str) { return ksu_dbg_set(str, &ksu_dbg_hide); }
 static int __init ksu_dbg_rules_setup(char *str) { return ksu_dbg_set(str, &ksu_dbg_rules); }
 static int __init ksu_dbg_susfs_setup(char *str) { return ksu_dbg_set(str, &ksu_dbg_susfs); }
 
+__setup("ksu.disabled=", ksu_dbg_disabled_setup);
 __setup("ksu.hooks=", ksu_dbg_hooks_setup);
 __setup("ksu.hide=", ksu_dbg_hide_setup);
 __setup("ksu.rules=", ksu_dbg_rules_setup);
@@ -138,6 +141,10 @@ module_param_named(bundled, ksu_bundled, bool, 0);
 
 int __init kernelsu_init(void)
 {
+    if (ksu_dbg_disabled) {
+        pr_info("ksu.debug: init disabled by cmdline\n");
+        return 0;
+    }
     int ret;
 
 #if defined(__x86_64__) && !defined(CONFIG_KSU_X86_PATCH_SYSCALL_DISPATCHER)

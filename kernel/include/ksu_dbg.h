@@ -7,6 +7,7 @@
 #ifndef __KSU_DBG_H
 #define __KSU_DBG_H
 
+extern int ksu_dbg_disabled;
 extern int ksu_dbg_hooks;
 extern int ksu_dbg_hide;
 extern int ksu_dbg_rules;
