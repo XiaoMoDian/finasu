@@ -62,6 +62,13 @@ static void ksu_defer_track_throne(void)
     track_throne(false);
 }
 
+static void ksu_notify_packages_list(u32 mask)
+{
+    pr_info("packages.list detected: %d\n", mask);
+    ksu_defer_track_throne();
+}
+
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 9, 0)
 static int ksu_handle_inode_event(struct fsnotify_mark *mark, u32 mask, struct inode *inode, struct inode *dir,
                                   const struct qstr *file_name, u32 cookie)
 {
@@ -69,12 +76,25 @@ static int ksu_handle_inode_event(struct fsnotify_mark *mark, u32 mask, struct i
         return 0;
     if (mask & FS_ISDIR)
         return 0;
-    if (file_name->len == 13 && !memcmp(file_name->name, "packages.list", 13)) {
-        pr_info("packages.list detected: %d\n", mask);
-        ksu_defer_track_throne();
-    }
+    if (file_name->len == 13 && !memcmp(file_name->name, "packages.list", 13))
+        ksu_notify_packages_list(mask);
     return 0;
 }
+#else
+/* Before 5.9 fsnotify only exposes the generic handle_event() callback. */
+static int ksu_handle_event_419(struct fsnotify_group *group, struct inode *inode, u32 mask, const void *data,
+                                int data_type, const unsigned char *file_name, u32 cookie,
+                                struct fsnotify_iter_info *iter_info)
+{
+    if (!file_name)
+        return 0;
+    if (mask & FS_ISDIR)
+        return 0;
+    if (strlen((const char *)file_name) == 13 && !memcmp(file_name, "packages.list", 13))
+        ksu_notify_packages_list(mask);
+    return 0;
+}
+#endif
 
 static void ksu_free_mark(struct fsnotify_mark *mark)
 {
@@ -82,7 +102,11 @@ static void ksu_free_mark(struct fsnotify_mark *mark)
 }
 
 static const struct fsnotify_ops ksu_ops = {
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 9, 0)
     .handle_inode_event = ksu_handle_inode_event,
+#else
+    .handle_event = ksu_handle_event_419,
+#endif
     .free_mark = ksu_free_mark,
 };
 

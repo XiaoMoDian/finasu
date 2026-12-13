@@ -1,3 +1,9 @@
+# 4.19 compatibility: force-include the shim header and expose the repo root
+# (which holds uapi/) to in-tree builds.
+KSU_SRC_DIR := $(if $(filter /%,$(src)),$(src),$(srctree)/$(src))
+ccflags-y += -include $(KSU_SRC_DIR)/include/ksu_compat_419.h
+ccflags-y += -I$(realpath $(KSU_SRC_DIR)/..)
+
 kernelsu-objs := core/init.o
 
 ifeq ($(CONFIG_KSU),y)
@@ -56,8 +62,14 @@ kernelsu-objs += runtime/ksud_integration.o
 kernelsu-objs += infra/btf_parser.o
 kernelsu-objs += selinux/inode.o
 kernelsu-objs += selinux/selinux.o
+# SELinux policy injection needs struct selinux_policy (5.7+); older kernels get stubs.
+KSU_SELINUX_POLICY := $(shell grep -qs 'policy_mutex' $(srctree)/security/selinux/include/security.h && echo y)
+ifeq ($(KSU_SELINUX_POLICY),y)
 kernelsu-objs += selinux/rules.o
 kernelsu-objs += selinux/sepolicy.o
+else
+kernelsu-objs += selinux/stubs.o
+endif
 
 kernelsu-objs += sulog/event.o
 kernelsu-objs += sulog/fd.o
@@ -68,7 +80,11 @@ kernelsu-objs += supercall/supercall.o
 
 kernelsu-objs += feature/adb_root.o
 
+ifeq ($(KSU_SELINUX_POLICY),y)
 kernelsu-objs += feature/selinux_hide.o
+else
+kernelsu-objs += feature/selinux_hide_stubs.o
+endif
 kernelsu-objs += feature/shell_su_adb_only.o
 kernelsu-objs += feature/avc_spoof.o
 kernelsu-objs += feature/mount_view_filter.o

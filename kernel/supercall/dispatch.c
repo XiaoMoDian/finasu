@@ -1,5 +1,8 @@
 #include <linux/capability.h>
-#include <linux/cred.h>
+#include <linux/sched.h>
+#include <linux/sched/signal.h>
+#include <linux/init_task.h>
+
 #include <linux/kallsyms.h>
 #include <linux/mm.h>
 #include <linux/ratelimit.h>

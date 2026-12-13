@@ -18,6 +18,9 @@
 #include <linux/uaccess.h>
 
 #include <net/compat.h>
+#ifdef CONFIG_COMPAT
+#include <linux/compat.h>
+#endif
 
 #include "feature/netisolate.h"
 #include "hook/patch_memory.h"

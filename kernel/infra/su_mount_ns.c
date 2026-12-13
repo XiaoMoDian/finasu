@@ -13,7 +13,15 @@
 #include <linux/syscalls.h>
 #include <linux/task_work.h>
 #include <linux/version.h>
+/* The standalone uapi/linux/mount.h appeared after 4.19; the flags live in
+ * <linux/mount.h> on older kernels. */
+#if defined(__has_include)
+#if __has_include(<uapi/linux/mount.h>)
 #include <uapi/linux/mount.h>
+#endif
+#elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0)
+#include <uapi/linux/mount.h>
+#endif
 
 #include "arch.h"
 #include "klog.h" // IWYU pragma: keep

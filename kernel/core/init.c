@@ -76,6 +76,10 @@ __attribute__((no_stack_protector)) void __init ksu_setup_stack_chk_guard()
     __stack_chk_guard = canary;
 }
 
+/* The naked trampoline tails into kernelsu_init(); GCC cannot see that and
+ * warns about a missing return value. */
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wreturn-type"
 __attribute__((naked)) int __init kernelsu_init_early(void)
 {
     asm("mov x19, x30;\n"
@@ -83,6 +87,7 @@ __attribute__((naked)) int __init kernelsu_init_early(void)
         "mov x30, x19;\n"
         "b kernelsu_init;\n");
 }
+#pragma GCC diagnostic pop
 #define NEED_OWN_STACKPROTECTOR 1
 #else
 #define NEED_OWN_STACKPROTECTOR 0
