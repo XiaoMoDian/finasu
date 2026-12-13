@@ -9,6 +9,19 @@ KSU_TRACE_PRIO := $(shell grep -qs 'register_trace_prio_' $(srctree)/include/lin
 ifneq ($(KSU_TRACE_PRIO),)
 ccflags-y += -DKSU_HAS_TRACE_PRIO=1
 endif
+# Vendor 4.19 trees may backport the 5.8 nofault helpers; do not override them.
+KSU_COPY_TO_KERNEL_NOFAULT := $(shell grep -qs 'copy_to_kernel_nofault' $(srctree)/include/linux/uaccess.h && echo y)
+ifneq ($(KSU_COPY_TO_KERNEL_NOFAULT),)
+ccflags-y += -DKSU_KERNEL_HAS_COPY_TO_KERNEL_NOFAULT=1
+endif
+KSU_USER_NOFAULT := $(shell grep -qs 'copy_from_user_nofault' $(srctree)/include/linux/uaccess.h && echo y)
+ifneq ($(KSU_USER_NOFAULT),)
+ccflags-y += -DKSU_KERNEL_HAS_USER_NOFAULT=1
+endif
+KSU_STRNCPY_NOFAULT := $(shell grep -qs 'strncpy_from_user_nofault' $(srctree)/include/linux/uaccess.h && echo y)
+ifneq ($(KSU_STRNCPY_NOFAULT),)
+ccflags-y += -DKSU_KERNEL_HAS_STRNCPY_NOFAULT=1
+endif
 
 kernelsu-objs := core/init.o
 
