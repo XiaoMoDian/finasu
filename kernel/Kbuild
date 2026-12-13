@@ -3,6 +3,12 @@
 KSU_SRC_DIR := $(if $(filter /%,$(src)),$(src),$(srctree)/$(src))
 ccflags-y += -include $(KSU_SRC_DIR)/include/ksu_compat_419.h
 ccflags-y += -I$(realpath $(KSU_SRC_DIR)/..)
+# Some 4.19 vendor trees backport register_trace_prio_*(); detect it instead of
+# guessing from the kernel version.
+KSU_TRACE_PRIO := $(shell grep -qs 'register_trace_prio_' $(srctree)/include/linux/tracepoint.h && echo y)
+ifneq ($(KSU_TRACE_PRIO),)
+ccflags-y += -DKSU_HAS_TRACE_PRIO=1
+endif
 
 kernelsu-objs := core/init.o
 

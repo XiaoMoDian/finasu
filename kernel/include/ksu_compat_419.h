@@ -28,9 +28,11 @@
 #define copy_to_kernel_nofault(dst, src, size) probe_kernel_write((dst), (src), (size))
 #endif
 
-/* Priority variants of the tracepoint helpers appeared in 5.4. */
-#define register_trace_prio_sys_enter(probe, data, prio) register_trace_sys_enter((probe), (data))
-#define unregister_trace_prio_sys_enter(probe, data) unregister_trace_sys_enter((probe), (data))
+/*
+ * The priority variants of the tracepoint helpers appeared in 5.4, but several
+ * vendor 4.19 trees backport them. Kbuild detects that and defines
+ * KSU_HAS_TRACE_PRIO; see hook/syscall_hook_manager.c.
+ */
 
 /* Symbol namespaces (MODULE_IMPORT_NS) do not exist before 5.4. */
 #undef MODULE_IMPORT_NS
