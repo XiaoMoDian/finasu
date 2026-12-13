@@ -170,6 +170,7 @@ static bool remove_avtab_node(struct policydb *db, struct avtab_node *node)
     if (ret < 0)
         return false;
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 9, 0)
     for (i = 0; i < db->te_avtab.nslot; i++) {
         prev = NULL;
         for (n = db->te_avtab.htable[i]; n; prev = n, n = n->next) {
@@ -203,6 +204,36 @@ static bool remove_avtab_node(struct policydb *db, struct avtab_node *node)
 
     avtab_destroy(&removed);
     return false;
+#else
+    /* 4.19: avtab.htable is a flex_array of bucket heads. */
+    for (i = 0; i < db->te_avtab.nslot; i++) {
+        struct avtab_node **head = flex_array_get(db->te_avtab.htable, i);
+
+        if (!head)
+            continue;
+
+        prev = NULL;
+        for (n = *head; n; prev = n, n = n->next) {
+            if (n != node)
+                continue;
+
+            if (prev)
+                prev->next = n->next;
+            else
+                *head = n->next;
+
+            if (db->te_avtab.nel > 0)
+                db->te_avtab.nel--;
+
+            if (n->key.specified & AVTAB_XPERMS)
+                kfree(n->datum.u.xperms);
+            kfree(n);
+            return true;
+        }
+    }
+
+    return false;
+#endif
 }
 
 static bool add_rule(struct policydb *db, const char *s, const char *t, const char *c, const char *p, int effect,
@@ -580,6 +611,7 @@ static bool add_filename_trans(struct policydb *db, const char *s, const char *t
         return false;
     }
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 7, 0)
     struct filename_trans_key key;
     key.ttype = tgt->value;
     key.tclass = cls->value;
@@ -637,6 +669,53 @@ free_trans:
     kfree(trans);
 out:
     return false;
+}
+#else
+    /* Pre-5.7 layout: policydb.filename_trans maps struct filename_trans to a
+     * single struct filename_trans_datum. */
+    struct filename_trans key;
+    struct filename_trans_datum *trans;
+    struct filename_trans *ft_key;
+
+    key.stype = src->value;
+    key.ttype = tgt->value;
+    key.tclass = cls->value;
+    key.name = (char *)o;
+
+    trans = hashtab_search(db->filename_trans, &key);
+    if (!trans) {
+        ft_key = (struct filename_trans *)kmalloc(sizeof(*ft_key), GFP_KERNEL);
+        if (!ft_key) {
+            pr_err("add_filename_trans: alloc filename_trans failed\n");
+            return false;
+        }
+        *ft_key = key;
+        ft_key->name = kstrdup(o, GFP_KERNEL);
+        if (!ft_key->name) {
+            kfree(ft_key);
+            return false;
+        }
+
+        trans = (struct filename_trans_datum *)kcalloc(1, sizeof(*trans), GFP_KERNEL);
+        if (!trans) {
+            kfree(ft_key->name);
+            kfree(ft_key);
+            return false;
+        }
+        trans->otype = def->value;
+        if (hashtab_insert(db->filename_trans, ft_key, trans)) {
+            pr_err("add_filename_trans: hashtab_insert failed\n");
+            kfree(trans);
+            kfree(ft_key->name);
+            kfree(ft_key);
+            return false;
+        }
+    } else {
+        trans->otype = def->value;
+    }
+
+    return ebitmap_set_bit(&db->filename_trans_ttypes, src->value - 1, 1) == 0;
+#endif
 }
 
 static bool add_genfscon(struct policydb *db, const char *fs_name, const char *path, const char *context)
@@ -699,6 +778,7 @@ static bool add_type(struct policydb *db, const char *type_name, bool attr)
         return false;
     }
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 9, 0)
     struct ebitmap *new_type_attr_map_array =
         ksu_kvrealloc(db->type_attr_map_array, value * sizeof(struct ebitmap), (value - 1) * sizeof(struct ebitmap));
 
@@ -741,6 +821,76 @@ static bool add_type(struct policydb *db, const char *type_name, bool attr)
     susfs_add_sus_type(type_name, type->value);
 #endif
     return true;
+#else
+    /* 4.19: policydb keeps type_attr_map_array / type_val_to_struct_array as
+     * flex_array; they cannot grow, so migrate to bigger copies. */
+    struct flex_array *new_type_attr_map_array =
+        flex_array_alloc(sizeof(struct ebitmap), db->p_types.nprim, GFP_KERNEL | __GFP_ZERO);
+    struct flex_array *new_type_val_to_struct =
+        flex_array_alloc(sizeof(struct type_datum *), db->p_types.nprim, GFP_KERNEL | __GFP_ZERO);
+    struct flex_array *new_val_to_name_types =
+        flex_array_alloc(sizeof(char *), db->symtab[SYM_TYPES].nprim, GFP_KERNEL | __GFP_ZERO);
+    struct flex_array *old_fa;
+    void *old_elem;
+    int j, i;
+
+    if (!new_type_attr_map_array || !new_type_val_to_struct || !new_val_to_name_types) {
+        pr_err("add_type: alloc flex arrays failed\n");
+        return false;
+    }
+
+    if (flex_array_prealloc(new_type_attr_map_array, 0, db->p_types.nprim, GFP_KERNEL | __GFP_ZERO) ||
+        flex_array_prealloc(new_type_val_to_struct, 0, db->p_types.nprim, GFP_KERNEL | __GFP_ZERO) ||
+        flex_array_prealloc(new_val_to_name_types, 0, db->symtab[SYM_TYPES].nprim, GFP_KERNEL | __GFP_ZERO)) {
+        pr_err("add_type: prealloc flex arrays failed\n");
+        return false;
+    }
+
+    for (j = 0; j < db->type_attr_map_array->total_nr_elements; j++) {
+        old_elem = flex_array_get(db->type_attr_map_array, j);
+        if (old_elem)
+            flex_array_put(new_type_attr_map_array, j, old_elem, GFP_KERNEL | __GFP_ZERO);
+    }
+    for (j = 0; j < db->type_val_to_struct_array->total_nr_elements; j++) {
+        old_elem = flex_array_get_ptr(db->type_val_to_struct_array, j);
+        if (old_elem)
+            flex_array_put_ptr(new_type_val_to_struct, j, old_elem, GFP_KERNEL | __GFP_ZERO);
+    }
+    for (j = 0; j < db->symtab[SYM_TYPES].nprim; j++) {
+        old_elem = flex_array_get_ptr(db->sym_val_to_name[SYM_TYPES], j);
+        if (old_elem)
+            flex_array_put_ptr(new_val_to_name_types, j, old_elem, GFP_KERNEL | __GFP_ZERO);
+    }
+
+    old_fa = db->type_attr_map_array;
+    db->type_attr_map_array = new_type_attr_map_array;
+    if (old_fa)
+        flex_array_free(old_fa);
+
+    ebitmap_init(flex_array_get(db->type_attr_map_array, value - 1));
+    ebitmap_set_bit(flex_array_get(db->type_attr_map_array, value - 1), value - 1, 1);
+
+    old_fa = db->type_val_to_struct_array;
+    db->type_val_to_struct_array = new_type_val_to_struct;
+    if (old_fa)
+        flex_array_free(old_fa);
+    flex_array_put_ptr(db->type_val_to_struct_array, value - 1, type, GFP_KERNEL | __GFP_ZERO);
+
+    old_fa = db->sym_val_to_name[SYM_TYPES];
+    db->sym_val_to_name[SYM_TYPES] = new_val_to_name_types;
+    if (old_fa)
+        flex_array_free(old_fa);
+    flex_array_put_ptr(db->sym_val_to_name[SYM_TYPES], value - 1, key, GFP_KERNEL | __GFP_ZERO);
+
+    for (i = 0; i < db->p_roles.nprim; ++i) {
+        ebitmap_set_bit(&db->role_val_to_struct[i]->types, value - 1, 1);
+    }
+
+#ifdef KSU_SUSFS_HAS_TYPE_REGISTRATION
+    susfs_add_sus_type(type_name, type->value);
+#endif
+    return true;
+#endif
 }
 
 static bool set_type_state(struct policydb *db, const char *type_name, bool permissive)
@@ -770,7 +920,11 @@ static bool set_type_state(struct policydb *db, const char *type_name, bool perm
 
 static void add_typeattribute_raw(struct policydb *db, struct type_datum *type, struct type_datum *attr)
 {
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 9, 0)
     struct ebitmap *sattr = &db->type_attr_map_array[type->value - 1];
+#else
+    struct ebitmap *sattr = flex_array_get(db->type_attr_map_array, type->value - 1);
+#endif
     ebitmap_set_bit(sattr, attr->value - 1, 1);
 
     struct hashtab_node *node;
@@ -959,6 +1113,7 @@ bool ksu_genfscon(struct policydb *db, const char *fs_name, const char *path, co
 
 // ======== sepolicy ========
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 7, 0)
 void ksu_destroy_sepolicy(struct selinux_policy *pol)
 {
     policydb_destroy(&pol->policydb);
@@ -1044,3 +1199,4 @@ out_free_data:
 
     return ERR_PTR(ret);
 }
+#endif /* >= 5.7: struct selinux_policy helpers */

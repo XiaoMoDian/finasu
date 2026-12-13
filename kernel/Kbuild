@@ -62,14 +62,10 @@ kernelsu-objs += runtime/ksud_integration.o
 kernelsu-objs += infra/btf_parser.o
 kernelsu-objs += selinux/inode.o
 kernelsu-objs += selinux/selinux.o
-# SELinux policy injection needs struct selinux_policy (5.7+); older kernels get stubs.
-KSU_SELINUX_POLICY := $(shell grep -qs 'policy_mutex' $(srctree)/security/selinux/include/security.h && echo y)
-ifeq ($(KSU_SELINUX_POLICY),y)
+# The rule loader handles both the 5.7+ (selinux_policy) and the legacy
+# (selinux_state.ss->policydb) layouts; no gating needed.
 kernelsu-objs += selinux/rules.o
 kernelsu-objs += selinux/sepolicy.o
-else
-kernelsu-objs += selinux/stubs.o
-endif
 
 kernelsu-objs += sulog/event.o
 kernelsu-objs += sulog/fd.o
