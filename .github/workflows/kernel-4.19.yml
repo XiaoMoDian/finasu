@@ -1,0 +1,67 @@
+name: Build kernel driver (4.19)
+
+# Non-GKI 4.19 is built in-tree against a stock linux-4.19.y tree.
+on:
+  push:
+    branches: [kernel-4.19]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-4.19:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-aarch64-linux-gnu libelf-dev libssl-dev bc
+
+      - name: Fetch linux-4.19.y
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/linux.tgz \
+            https://codeload.github.com/gregkh/linux/tar.gz/refs/heads/linux-4.19.y
+          mkdir -p /tmp/linux-4.19
+          tar -xzf /tmp/linux.tgz -C /tmp/linux-4.19 --strip-components=1
+
+      - name: Integrate driver
+        run: |
+          set -euo pipefail
+          cd /tmp/linux-4.19
+          ln -sfn "$GITHUB_WORKSPACE/kernel" drivers/kernelsu
+          printf '\nsource "drivers/kernelsu/Kconfig"\n' >> drivers/Kconfig
+          printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
+          ./scripts/config --enable SECURITY_SELINUX --enable COMPAT \
+            --enable KPROBES --enable KALLSYMS_ALL --enable EXT4_FS
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+          # flask.h is generated while building the SELinux core
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- security/selinux/ -j"$(nproc)"
+
+      - name: Build built-in variant
+        run: |
+          set -euo pipefail
+          cd /tmp/linux-4.19
+          ./scripts/config --enable KSU
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- drivers/kernelsu/ -j"$(nproc)"
+
+      - name: Build module variant
+        run: |
+          set -euo pipefail
+          cd /tmp/linux-4.19
+          ./scripts/config --module KSU
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+            M=/tmp/linux-4.19/drivers/kernelsu modules -j"$(nproc)"
+          ls -l drivers/kernelsu/kernelsu.ko
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernelsu-4.19-ko
+          path: /tmp/linux-4.19/drivers/kernelsu/kernelsu.ko
