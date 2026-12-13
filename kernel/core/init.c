@@ -31,6 +31,8 @@
 #include "feature/sulog.h"
 #include "supercall/supercall.h"
 #include "ksu.h"
+#include "ksu_dbg.h"
+#include <linux/init.h>
 #include "infra/file_wrapper.h"
 #include "selinux/selinux.h"
 #include "hook/syscall_hook.h"
@@ -92,6 +94,28 @@ __attribute__((naked)) int __init kernelsu_init_early(void)
 #else
 #define NEED_OWN_STACKPROTECTOR 0
 #endif
+
+
+int ksu_dbg_hooks __read_mostly = 1;
+int ksu_dbg_hide __read_mostly = 1;
+int ksu_dbg_rules __read_mostly = 1;
+int ksu_dbg_susfs __read_mostly = 1;
+
+static int __init ksu_dbg_set(char *str, int *flag)
+{
+    *flag = (simple_strtoul(str, NULL, 0) != 0);
+    return 1;
+}
+
+static int __init ksu_dbg_hooks_setup(char *str) { return ksu_dbg_set(str, &ksu_dbg_hooks); }
+static int __init ksu_dbg_hide_setup(char *str) { return ksu_dbg_set(str, &ksu_dbg_hide); }
+static int __init ksu_dbg_rules_setup(char *str) { return ksu_dbg_set(str, &ksu_dbg_rules); }
+static int __init ksu_dbg_susfs_setup(char *str) { return ksu_dbg_set(str, &ksu_dbg_susfs); }
+
+__setup("ksu.hooks=", ksu_dbg_hooks_setup);
+__setup("ksu.hide=", ksu_dbg_hide_setup);
+__setup("ksu.rules=", ksu_dbg_rules_setup);
+__setup("ksu.susfs=", ksu_dbg_susfs_setup);
 
 struct cred *ksu_cred;
 bool ksu_late_loaded;
@@ -167,32 +191,42 @@ int __init kernelsu_init(void)
     }
 
 #ifdef CONFIG_KSU_SUSFS
-    susfs_init();
+    if (ksu_dbg_susfs) {
+        susfs_init();
+    } else {
+        pr_info("ksu.debug: susfs glue disabled by cmdline\n");
+    }
 #endif
 
     ksu_init_symbol_resolver();
-#ifdef CONFIG_KSU_HOOK_SUSFS_INLINE
-    ret = ksu_syscall_table_init();
-    if (ret) {
-        pr_warn("SUSFS inline: sys_call_table unavailable: %d\n", ret);
+    if (!ksu_dbg_hooks) {
+        pr_info("ksu.debug: hook backend disabled by cmdline\n");
         ksu_hook_backend_ready = false;
     } else {
-        ksu_hook_backend_ready = true;
-    }
+#ifdef CONFIG_KSU_HOOK_SUSFS_INLINE
+        ret = ksu_syscall_table_init();
+        if (ret) {
+            pr_warn("SUSFS inline: sys_call_table unavailable: %d\n", ret);
+            ksu_hook_backend_ready = false;
+        } else {
+            ksu_hook_backend_ready = true;
+        }
 #else
-    ret = ksu_syscall_hook_init();
-    if (ret) {
-        pr_err("tracepoint backend initialization failed: %d\n", ret);
-        ksu_hook_backend_ready = false;
-    }
+        ret = ksu_syscall_hook_init();
+        if (ret) {
+            pr_err("tracepoint backend initialization failed: %d\n", ret);
+            ksu_hook_backend_ready = false;
+        }
 #endif
+    }
 
     ksu_feature_init();
     ksu_module_blacklist_init();
     ksu_sulog_init();
     ksu_adb_root_init();
     ksu_lsm_hook_init();
-    ksu_selinux_hide_init();
+    if (ksu_dbg_hide)
+        ksu_selinux_hide_init();
     ksu_shell_su_adb_only_init();
     ksu_avc_spoof_init();
     ksu_mvf_init();
@@ -227,9 +261,11 @@ int __init kernelsu_init(void)
         ksu_setuid_hook_init();
         ksu_sucompat_init();
 #else
-        ret = ksu_syscall_hook_manager_init();
-        if (!ret)
-            ksu_hook_backend_ready = true;
+        if (ksu_dbg_hooks) {
+            ret = ksu_syscall_hook_manager_init();
+            if (!ret)
+                ksu_hook_backend_ready = true;
+        }
 #endif
 
         ksu_throne_tracker_init();
@@ -255,9 +291,11 @@ int __init kernelsu_init(void)
         ksu_setuid_hook_init();
         ksu_sucompat_init();
 #else
-        ret = ksu_syscall_hook_manager_init();
-        if (!ret)
-            ksu_hook_backend_ready = true;
+        if (ksu_dbg_hooks) {
+            ret = ksu_syscall_hook_manager_init();
+            if (!ret)
+                ksu_hook_backend_ready = true;
+        }
 #endif
 
         ksu_allowlist_init();

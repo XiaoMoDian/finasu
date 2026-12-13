@@ -10,6 +10,7 @@
 #include "uapi/selinux.h"
 #include "klog.h" // IWYU pragma: keep
 #include "selinux.h"
+#include "ksu_dbg.h"
 #include "sepolicy.h"
 #include "ss/services.h"
 #include "linux/lsm_audit.h" // IWYU pragma: keep
@@ -56,7 +57,8 @@ static struct policydb *ksu_get_policydb(void)
     struct selinux_policy *pol = rcu_dereference(selinux_state.policy);
     return pol ? &pol->policydb : NULL;
 #else
-    struct selinux_ss *ss = rcu_dereference(selinux_state.ss);
+    /* selinux_state.ss is installed once at SELinux init; no RCU dance needed. */
+    struct selinux_ss *ss = selinux_state.ss;
     return ss ? &ss->policydb : NULL;
 #endif
 }
@@ -216,11 +218,14 @@ out_unlock:
         pr_info("SELinux permissive or disabled, apply rules!\n");
     }
 
-    rcu_read_lock();
+    if (!ksu_dbg_rules) {
+        pr_info("ksu.debug: SELinux rule injection disabled by cmdline\n");
+        return;
+    }
+
     db = ksu_get_policydb();
     if (db)
         ksu_apply_rules(db);
-    rcu_read_unlock();
 
     reset_avc_cache(0);
 #ifdef CONFIG_KSU_SUSFS
@@ -504,8 +509,6 @@ int handle_sepolicy(void __user *user_data, u64 data_len)
     u32 cmd_index;
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 7, 0)
     struct selinux_policy *pol, *old_pol;
-#else
-    bool legacy_locked = false;
 #endif
 
     if (!user_data || !data_len) {
@@ -542,8 +545,6 @@ int handle_sepolicy(void __user *user_data, u64 data_len)
     }
     db = &pol->policydb;
 #else
-    rcu_read_lock();
-    legacy_locked = true;
     db = ksu_get_policydb();
     if (!db) {
         ret = -ENOENT;
@@ -627,8 +628,6 @@ out_unlock:
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 7, 0)
     mutex_unlock(&selinux_state.policy_mutex);
 #else
-    if (legacy_locked)
-        rcu_read_unlock();
 #endif
 out_free:
     kvfree(payload);
