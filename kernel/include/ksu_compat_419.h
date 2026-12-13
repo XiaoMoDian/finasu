@@ -64,8 +64,9 @@ static inline long __ksu_strncpy_from_user_nofault(char *dst, const void __user 
 #define strncpy_from_user_nofault(dst, src, count) __ksu_strncpy_from_user_nofault((dst), (src), (count))
 #endif
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 11, 0)
-/* selinux_cred() helper was added in 5.11; the security blob is used directly before. */
+/* selinux_cred()/selinux_inode() helpers were added in 5.11, but Android and
+ * vendor 4.19 trees often carry them already -- Kbuild detects that. */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 11, 0) && !defined(KSU_KERNEL_HAS_SELINUX_CRED)
 #include <linux/cred.h>
 struct task_security_struct;
 static inline struct task_security_struct *ksu_selinux_cred(const struct cred *cred)
@@ -73,8 +74,9 @@ static inline struct task_security_struct *ksu_selinux_cred(const struct cred *c
     return (struct task_security_struct *)cred->security;
 }
 #define selinux_cred(cred) ksu_selinux_cred(cred)
+#endif
 
-/* selinux_inode() helper was added in 5.11. */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 11, 0) && !defined(KSU_KERNEL_HAS_SELINUX_INODE)
 struct inode_security_struct;
 static inline struct inode_security_struct *ksu_selinux_inode_helper(const struct inode *inode)
 {

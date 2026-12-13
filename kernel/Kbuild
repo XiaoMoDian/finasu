@@ -22,6 +22,15 @@ KSU_STRNCPY_NOFAULT := $(shell grep -qs 'strncpy_from_user_nofault' $(srctree)/i
 ifneq ($(KSU_STRNCPY_NOFAULT),)
 ccflags-y += -DKSU_KERNEL_HAS_STRNCPY_NOFAULT=1
 endif
+# Some 4.19 trees already carry the 5.11 SELinux accessors.
+KSU_SELINUX_CRED := $(shell grep -qs 'selinux_cred' $(srctree)/security/selinux/include/objsec.h && echo y)
+ifneq ($(KSU_SELINUX_CRED),)
+ccflags-y += -DKSU_KERNEL_HAS_SELINUX_CRED=1
+endif
+KSU_SELINUX_INODE := $(shell grep -qs 'selinux_inode' $(srctree)/security/selinux/include/objsec.h && echo y)
+ifneq ($(KSU_SELINUX_INODE),)
+ccflags-y += -DKSU_KERNEL_HAS_SELINUX_INODE=1
+endif
 
 kernelsu-objs := core/init.o
 
